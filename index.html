@@ -337,7 +337,14 @@ async function finishCloudLogin(user){
   if(cloudBusy)return;cloudBusy=true;setCloudUser(user);cloudMsg('Connecting and safely combining your records…');
   try{
     const row=await readCloudRow();
-    if(row&&row.data){D=mergeRecords(row.data,D);cloudVersion=row.updated_at||null;await dbPut(D);try{localStorage.setItem(K,JSON.stringify(D))}catch(e){}render();}
+    if(row&&row.data){
+      // Supabase is the source of truth: never merge an older device cache into cloud records.
+      D=normalizeData(row.data);
+      cloudVersion=row.updated_at||null;
+      await dbPut(D);
+      try{localStorage.setItem(K,JSON.stringify(D))}catch(e){}
+      render();
+    }
     else cloudVersion=null;
     cloudReady=true;
     await pushCloud(true);
@@ -382,7 +389,9 @@ async function pushCloud(force=false){
     const latest=await readCloudRow();
     if(!latest) {cloudVersion=null;continue;}
     cloudVersion=latest.updated_at||null;
-    D=mergeRecords(latest.data,D);
+    // A concurrent cloud update wins over this stale browser snapshot.
+    // This prevents deleted payments or sales from being resurrected by another device.
+    D=normalizeData(latest.data);
     snapshot=JSON.parse(JSON.stringify(D));
     await dbPut(D);try{localStorage.setItem(K,JSON.stringify(D))}catch(e){}render();
   }
@@ -600,8 +609,8 @@ function renderStockAlerts(){
   const labels={out:'Out of stock',critical:'Critical',low:'Low stock'};
   table('lowrows',filtered.map(p=>`<tr><td><span class="stock-status ${p.alertLevel}">${labels[p.alertLevel]}</span></td><td>${safe(p.sku)}</td><td>${safe(p.name)}</td><td><b>${Number(p.qty)||0}</b></td><td>${Number(p.reorder)||0}</td><td class="stock-reorder">${Math.max(0,(Number(p.reorder)||0)-(Number(p.qty)||0))}</td><td><button class="gray" type="button" onclick="editP('${p.id}')">Update stock</button></td></tr>`).join(''));
 }
-function render(){let P=D.products,S=D.sales,L=P.filter(x=>x.qty<=x.reorder),units=P.reduce((a,x)=>a+x.qty,0),cost=P.reduce((a,x)=>a+x.qty*x.cost,0),ret=P.reduce((a,x)=>a+x.qty*x.price,0),sales=S.reduce((a,x)=>a+x.total,0),profit=S.reduce((a,x)=>a+x.profit,0);
-$('metrics').innerHTML=[['PRODUCTS',P.length],['UNITS IN STOCK',units],['STOCK COST VALUE',money(cost)],['POTENTIAL SALES VALUE',money(ret)],['TOTAL SALES',money(sales)],['GROSS PROFIT',money(profit)],['DAILY EXPENSES',money((D.expenses||[]).reduce((a,x)=>a+x.amount,0))],['LOW STOCK ITEMS',L.length],['SALES TRANSACTIONS',dedupeRecords('sales',D.sales).length]].map(x=>`<div class="metric"><small>${x[0]}</small><strong>${x[1]}</strong></div>`).join('');
+function render(){let P=D.products,S=D.sales,L=P.filter(x=>x.qty<=x.reorder),units=P.reduce((a,x)=>a+x.qty,0),cost=P.reduce((a,x)=>a+x.qty*x.cost,0),ret=P.reduce((a,x)=>a+x.qty*x.price,0),sales=S.reduce((a,x)=>a+salePaid(x),0),profit=S.reduce((a,x)=>a+x.profit,0);
+$('metrics').innerHTML=[['PRODUCTS',P.length],['UNITS IN STOCK',units],['STOCK COST VALUE',money(cost)],['POTENTIAL SALES VALUE',money(ret)],['TOTAL RECEIVED',money(sales)],['GROSS PROFIT',money(profit)],['DAILY EXPENSES',money((D.expenses||[]).reduce((a,x)=>a+x.amount,0))],['LOW STOCK ITEMS',L.length],['SALES TRANSACTIONS',dedupeRecords('sales',D.sales).length]].map(x=>`<div class="metric"><small>${x[0]}</small><strong>${x[1]}</strong></div>`).join('');
 renderStockAlerts();
 table('recent',[...(Array.isArray(D.moves)?D.moves:[])].filter(x=>x&&typeof x==='object').reverse().slice(0,8).map(x=>{const q=Number(x.qty);return `<tr><td>${dt(x.date)}</td><td>${safe(x.type||'—')}</td><td>${safe(x.ref||'—')}</td><td>${safe(x.name||x.productName||x.sku||'—')}</td><td>${Number.isFinite(q)?(q>0?'+':'')+q:'—'}</td></tr>`}).join(''));
 let q=($('ps')?.value||'').toLowerCase();table('prows',P.filter(x=>(x.name+x.sku+x.cat+(x.imei||'')).toLowerCase().includes(q)).map(x=>`<tr><td>${safe(x.sku)}</td><td>${safe(x.name)}</td><td>${safe(x.cat)}</td><td>${safe(x.imei||'—')}</td><td>${money(x.cost)}</td><td>${money(x.price)}</td><td>${x.qty}</td><td>${x.reorder}</td><td><span class="pill ${x.qty<=x.reorder?'low':''}">${x.qty<=x.reorder?'Low stock':'In stock'}</span></td><td><button class="gray" onclick="editP('${x.id}')">Edit</button> <button class="red" onclick="delP('${x.id}')">Delete</button></td></tr>`).join(''));
